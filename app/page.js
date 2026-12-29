@@ -5,6 +5,7 @@ import {
   Edit, Eraser, FileDown, FileSpreadsheet, PlusCircle, Briefcase,
   User, BarChart3, Receipt, Copy
 } from 'lucide-react';
+import { claimCategory, fillCompanySheet, isCompanySheet } from './company-claim.mjs';
 import localforage from 'localforage';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
@@ -232,7 +233,7 @@ export default function Home() {
         date: newDate,
         uploadedAt: new Date().toISOString(),
         project: parsed.project || '',
-        category: parsed.category || '未分類',
+        category: claimCategory(parsed.category),
         merchant: newMerchant,
         amount: newAmount,
         scope: 'WORK',
@@ -302,7 +303,7 @@ export default function Home() {
   const categoryBreakdown = useMemo(() => {
     const map = {};
     dashItems.forEach((r) => {
-      const k = r.category || '未分類';
+      const k = r.scope === 'WORK' ? claimCategory(r.category) : r.category || '未分類';
       map[k] = (map[k] || 0) + Number(r.amount || 0);
     });
     return Object.entries(map).sort((a, b) => b[1] - a[1]);
@@ -314,12 +315,14 @@ export default function Home() {
     if (!file) return;
     try {
       const ExcelJS = await loadExcelJS();
-      setTemplateFileName(file.name);
+
       const buf = await file.arrayBuffer();
-      setTemplateBuffer(buf);
+
 
       const wb = new ExcelJS.Workbook();
       await wb.xlsx.load(buf);
+      setTemplateFileName(file.name);
+      setTemplateBuffer(buf);
       const names = wb.worksheets.map((w) => w.name);
       setSheetNames(names);
       setSelectedSheet(names[0] || '');
@@ -390,15 +393,25 @@ export default function Home() {
       let rStart = startRow;
       let totalRowIdx = -1;
 
-      if (templateBuffer) {
-        await wb.xlsx.load(templateBuffer);
-        ws = wb.getWorksheet(selectedSheet) || wb.worksheets[0];
-
+      let buffer = templateBuffer;
+      if (!buffer) {
+        const response = await fetch('/hr-claim.xlsx');
+        if (!response.ok) throw new Error('載入公司範本失敗');
+        buffer = await response.arrayBuffer();
+      }
+      await wb.xlsx.load(buffer);
+      ws = wb.getWorksheet(selectedSheet) || wb.worksheets[0];
+      if (isCompanySheet(ws)) {
+        fillCompanySheet(ws, workReceipts, selectedMonth, employeeName, clearOldRows);
+      } else {
+        if (ws.getCell('C2').text.trim() === 'Monthly Expenses' && ws.getCell('J5').text.trim() === 'Expense ($)') {
+          throw new Error('公司範本標題已被覆寫，請重新整理頁面使用內置公司範本');
+        }
         for (let r = rStart; r <= ws.rowCount; r++) {
           const amtCell = ws.getCell(`${colMap.amount}${r}`);
           const isTotalFormula = amtCell.type === ExcelJS.ValueType.Formula || (amtCell.value && amtCell.value.formula);
           const rowText = String(ws.getCell(`${colMap.merchant}${r}`).value || '') + String(ws.getCell(`I${r}`).value || '');
-          if (isTotalFormula || rowText.toLowerCase().includes('total')) {
+          if ((isTotalFormula && /^SUM\(/i.test(amtCell.formula || '')) || rowText.trim().toLowerCase() === 'total') {
             totalRowIdx = r;
             break;
           }
@@ -416,52 +429,35 @@ export default function Home() {
             });
           }
         }
-      } else {
-        ws = wb.addWorksheet('HR Claim');
-        rStart = 3;
-        ws.getRow(1).values = [`HR Expense Claim - ${selectedMonth}`];
-        ws.getRow(2).values = ['序號', '日期', 'Project', '種類', '商家', '金額 (HKD)'];
-        ws.getRow(2).font = { bold: true };
-      }
-
-      workReceipts.forEach((item, idx) => {
-        const r = rStart + idx;
-        if (templateBuffer) {
+        const end = rStart + workReceipts.length;
+        if (totalRowIdx < 0) totalRowIdx = Math.max(ws.rowCount + 1, end);
+        if (totalRowIdx < end) {
+          ws.insertRows(totalRowIdx, Array.from({ length: end - totalRowIdx }, () => []), 'i+');
+          totalRowIdx = end;
+        } else if (clearOldRows && end < totalRowIdx) {
+          ws.spliceRows(end, totalRowIdx - end);
+          totalRowIdx = end;
+        }
+        workReceipts.forEach((item, idx) => {
+          const r = rStart + idx;
           const pairs = [
-            [colMap.ref, idx + 1],
-            [colMap.date, item.date],
-            [colMap.cat, item.project || item.category],
-            [colMap.merchant, item.merchant],
+            [colMap.ref, idx + 1], [colMap.date, item.date],
+            [colMap.cat, item.project || claimCategory(item.category)],
+            [colMap.merchant, item.merchant], [colMap.notes, employeeName],
             [colMap.amount, Number(item.amount)],
-            [colMap.notes, employeeName],
           ];
           pairs.forEach(([col, val]) => {
-            const cell = ws.getCell(`${col}${r}`);
-            if (cell.isMerged && cell.master !== cell) return;
-            if (cell.type === ExcelJS.ValueType.Formula || (cell.value && cell.value.formula)) return;
+            const cell = ws.getCell(col + r);
+            if (cell.isMerged && cell.master !== cell) throw new Error('請檢查起始行及合併儲存格');
             cell.value = val;
           });
-        } else {
-          ws.getRow(r).values = [idx + 1, item.date, item.project || '-', item.category, item.merchant, Number(item.amount)];
-        }
-      });
-
-      if (templateBuffer && clearOldRows && totalRowIdx > rStart) {
-        const lastDataRow = rStart + workReceipts.length - 1;
-        const gapRows = totalRowIdx - lastDataRow - 1;
-        if (gapRows > 0) {
-          ws.spliceRows(lastDataRow + 1, gapRows);
-          const newTotalRow = lastDataRow + 1;
-          ws.getCell(`${colMap.amount}${newTotalRow}`).value = {
-            formula: `SUM(${colMap.amount}${rStart}:${colMap.amount}${lastDataRow})`,
-          };
-        }
-      } else if (!templateBuffer) {
-        const tRow = rStart + workReceipts.length;
-        ws.getCell(`E${tRow}`).value = '總計';
-        ws.getCell(`F${tRow}`).value = { formula: `SUM(F${rStart}:F${tRow - 1})` };
+        });
+        ws.getCell(colMap.amount + totalRowIdx).value = {
+          formula: 'SUM(' + colMap.amount + rStart + ':' + colMap.amount + (end - 1) + ')',
+          result: workTotal,
+        };
       }
-
+      wb.calcProperties.fullCalcOnLoad = true;
       const outBuf = await wb.xlsx.writeBuffer();
       const blob = new Blob([outBuf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
       const url = URL.createObjectURL(blob);
@@ -694,7 +690,7 @@ export default function Home() {
                       )}
                       <div className="min-w-0">
                         <p className="font-bold text-sm text-slate-900 truncate">{r.merchant}</p>
-                        <p className="text-[11px] text-slate-500">{r.date} · {r.category}</p>
+                        <p className="text-[11px] text-slate-500">{r.date} · {r.scope === 'WORK' ? claimCategory(r.category) : r.category}</p>
                         <div className="flex items-center gap-1 mt-1">
                           {r.project && <span className="bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded text-[10px] font-bold">{r.project}</span>}
                           <button
@@ -817,7 +813,7 @@ export default function Home() {
               <h2 className="text-sm font-bold">2. 公司 Excel 範本自動填入 (.xlsx)</h2>
               <label className="flex items-center justify-center gap-2 rounded-xl border-2 border-dashed border-emerald-400 bg-emerald-50/60 py-2.5 text-xs font-semibold text-emerald-700 cursor-pointer">
                 <Upload className="w-4 h-4" />
-                <span>{templateFileName || '選擇公司 Excel 範本 (.xlsx)'}</span>
+                <span>{templateFileName || '已使用公司範本 · 選擇其他 .xlsx'}</span>
                 <input type="file" accept=".xlsx" onChange={handleTemplateUpload} className="hidden" />
               </label>
 
@@ -926,7 +922,7 @@ export default function Home() {
                 <td style={{ padding: '10px', border: '1px solid #e5e7eb' }}>{i + 1}</td>
                 <td style={{ padding: '10px', border: '1px solid #e5e7eb' }}>{r.date}</td>
                 <td style={{ padding: '10px', border: '1px solid #e5e7eb', color: '#2563eb' }}>{r.project || '-'}</td>
-                <td style={{ padding: '10px', border: '1px solid #e5e7eb', color: '#4f46e5' }}>{r.category}</td>
+                <td style={{ padding: '10px', border: '1px solid #e5e7eb', color: '#4f46e5' }}>{r.scope === 'WORK' ? claimCategory(r.category) : r.category}</td>
                 <td style={{ padding: '10px', border: '1px solid #e5e7eb' }}>{r.merchant}</td>
                 <td style={{ padding: '10px', border: '1px solid #e5e7eb', textAlign: 'right', fontWeight: 'bold' }}>${Number(r.amount).toLocaleString()}</td>
               </tr>
