@@ -14,6 +14,7 @@ if (typeof window !== 'undefined') {
   localforage.config({ name: 'ReceiptManager', storeName: 'receipts_store' });
 }
 
+const EMPLOYEE_NAME = 'anker';
 const PERSONAL_CATEGORIES = ['Food & Dining', 'Transport', 'Shopping', 'Bills & Subscriptions', 'Entertainment', 'Health', 'Others'];
 const WORK_CATEGORIES = ['Client Entertainment', 'Business Travel', 'Office Supplies', 'Software/Tools', 'Others'];
 
@@ -61,7 +62,6 @@ export default function Home() {
   const [startRow, setStartRow] = useState(7);
   const [colMap, setColMap] = useState({ ref: 'B', date: 'C', cat: 'D', merchant: 'E', amount: 'J', notes: 'F' });
   const [clearOldRows, setClearOldRows] = useState(true);
-  const [employeeName, setEmployeeName] = useState('Anker Tam');
   const [detectedHint, setDetectedHint] = useState('');
 
   const fileInputRef = useRef(null);
@@ -402,7 +402,7 @@ export default function Home() {
       await wb.xlsx.load(buffer);
       ws = wb.getWorksheet(selectedSheet) || wb.worksheets[0];
       if (isCompanySheet(ws)) {
-        fillCompanySheet(ws, workReceipts, selectedMonth, employeeName, clearOldRows);
+        fillCompanySheet(ws, workReceipts, selectedMonth, EMPLOYEE_NAME, clearOldRows);
       } else {
         if (ws.getCell('C2').text.trim() === 'Monthly Expenses' && ws.getCell('J5').text.trim() === 'Expense ($)') {
           throw new Error('公司範本標題已被覆寫，請重新整理頁面使用內置公司範本');
@@ -443,7 +443,7 @@ export default function Home() {
           const pairs = [
             [colMap.ref, idx + 1], [colMap.date, item.date],
             [colMap.cat, item.project || claimCategory(item.category)],
-            [colMap.merchant, item.merchant], [colMap.notes, employeeName],
+            [colMap.merchant, item.merchant], [colMap.notes, EMPLOYEE_NAME],
             [colMap.amount, Number(item.amount)],
           ];
           pairs.forEach(([col, val]) => {
@@ -801,7 +801,7 @@ export default function Home() {
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-500 mb-1">員工姓名</label>
-                  <input type="text" value={employeeName} onChange={(e) => setEmployeeName(e.target.value)} className="w-full border rounded-xl px-2.5 py-2 font-semibold" />
+                  <input type="text" value={EMPLOYEE_NAME} readOnly className="w-full border rounded-xl px-2.5 py-2 font-semibold" />
                 </div>
               </div>
               <button onClick={exportPDF} disabled={!workReceipts.length || isExportingPDF} className="w-full bg-indigo-600 text-white py-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 disabled:opacity-40">
@@ -904,7 +904,7 @@ export default function Home() {
       {/* Hidden PDF Table (Strictly Work Items) */}
       <div ref={pdfContainerRef} style={{ position: 'absolute', left: '-9999px', top: 0, width: '1000px', background: 'white', padding: '20px' }}>
         <h1 style={{ fontSize: '26px', fontWeight: 'bold', marginBottom: '5px', color: '#1f2937' }}>月結單據總表 ({selectedMonth})</h1>
-        <p style={{ fontSize: '14px', color: '#4b5563', marginBottom: '16px' }}>員工: {employeeName} | 建立日期: {new Date().toISOString().split('T')[0]}</p>
+        <p style={{ fontSize: '14px', color: '#4b5563', marginBottom: '16px' }}>員工: {EMPLOYEE_NAME} | 建立日期: {new Date().toISOString().split('T')[0]}</p>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '14px' }}>
           <thead>
             <tr style={{ backgroundColor: '#2563eb', color: 'white' }}>
