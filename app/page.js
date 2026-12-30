@@ -3,9 +3,10 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Upload, FileText, Trash2, Loader2, AlertCircle, CheckCircle,
   Edit, Eraser, FileDown, FileSpreadsheet, PlusCircle, Briefcase,
-  User, BarChart3, Receipt, Copy
+  User, BarChart3, Receipt
 } from 'lucide-react';
 import { claimCategory, fillCompanySheet, isCompanySheet } from './company-claim.mjs';
+import { readWalletLog } from './wallet-log.mjs';
 import localforage from 'localforage';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
@@ -547,9 +548,21 @@ export default function Home() {
     }
   };
 
-  const shortcutUrl = typeof window !== 'undefined'
-    ? `${window.location.origin}${window.location.pathname}?auto_add=1&merchant=[商戶]&amount=[金額]&card=[卡名]&scope=[WORK或PERSONAL]`
-    : '';
+  const importWallet = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const stored = (await localforage.getItem('receipts')) ?? [];
+      if (!Array.isArray(stored)) throw new Error('未能讀取原有單據。');
+      const { added, skipped } = readWalletLog(text, stored);
+      if (added.length) await saveData([...stored, ...added]);
+      showMessage('success', '已匯入 Personal ' + added.length + ' 筆，略過已入帳 ' + skipped + ' 筆。');
+    } catch (err) {
+      showMessage('error', err.message || '未能匯入本機檔案。');
+    }
+  };
 
   return (
     <div className="min-h-screen bg-slate-100 pb-24 font-sans">
@@ -864,20 +877,16 @@ export default function Home() {
             </div>
 
             <div className="bg-white rounded-2xl p-4 border border-slate-200 space-y-2">
-              <h2 className="text-sm font-bold">3. Apple Wallet 自動入單 (iPhone 捷徑)</h2>
-              <p className="text-xs text-slate-500">喺 iPhone 捷徑設定交易自動化打開以下網址：</p>
-              <div className="flex gap-2">
-                <input readOnly value={shortcutUrl} className="flex-1 bg-slate-50 border rounded-xl px-2.5 py-2 text-[10px] font-mono" />
-                <button
-                  onClick={() => {
-                    navigator.clipboard?.writeText(shortcutUrl);
-                    showMessage('success', '已複製捷徑網址');
-                  }}
-                  className="bg-slate-900 text-white px-3 rounded-xl text-xs font-semibold flex items-center gap-1"
-                >
-                  <Copy className="w-3.5 h-3.5" /> 複製
-                </button>
-              </div>
+              <h2 className="text-sm font-bold">3. Wallet 本機交易</h2>
+              <p className="text-xs text-slate-600">揀「我的 iPhone」嘅交易紀錄，全部先入 Personal。已轉 Work 嘅交易亦會略過。</p>
+              <label className="block rounded-xl bg-slate-900 px-3 py-3 text-center text-xs font-bold text-white cursor-pointer focus-within:ring-2">
+                匯入本機交易
+                <input type="file" accept=".txt,text/plain" onChange={importWallet} className="sr-only" />
+              </label>
+              <details className="text-xs text-slate-600">
+                <summary>iPhone 捷徑檔案格式</summary>
+                <p className="mt-2">每次拍卡加入一行：時間|港幣金額|商戶。時間用 yyyy-MM-dd&apos;T&apos;HH:mm:ss.SSS。例：2026-12-31T18:25:04.123|42.50|Cafe</p>
+              </details>
             </div>
           </div>
         )}
